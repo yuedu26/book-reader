@@ -249,14 +249,90 @@ export function computeParagraphRange(
 }
 
 /**
- * 判断两个 Range 是否表示同一段正文位置（比文本更严格，避免重复文本误判）。
+ * 把 Range 边界规范化到文本节点，消除「元素节点 offset」与「文本节点 offset」的表示差异。
+ *
+ * 背景：我们用 firstBlock/offset 0 构造 Range（元素边界），
+ * 而 CFI 只能表达字符位置，反解回来必然落到文本节点。
+ * 两者在 DOM 上是同一位置，但 compareBoundaryPoints 不一定返回 0。
+ */
+export function normalizeBoundary(
+  container: Node,
+  offset: number,
+  isStart: boolean,
+): { node: Node; offset: number } {
+  if (container.nodeType === 3) return { node: container, offset };   // 已是文本节点
+
+  const el = container as Element;
+  const children = el.childNodes;
+
+  if (isStart) {
+    // 起点：从 offset 起向后找第一个文本节点
+    for (let i = offset; i < children.length; i++) {
+      const child = children[i];
+      if (child.nodeType === 3) return { node: child, offset: 0 };
+      if (child.nodeType === 1) {
+        const inner = normalizeBoundary(child, 0, true);
+        if (inner.node.nodeType === 3) return inner;
+      }
+    }
+  } else {
+    // 终点：从 offset-1 起向前找最后一个文本节点
+    for (let i = offset - 1; i >= 0; i--) {
+      const child = children[i];
+      if (child.nodeType === 3) {
+        return { node: child, offset: (child.textContent || '').length };
+      }
+      if (child.nodeType === 1) {
+        const inner = normalizeBoundary(child, child.childNodes.length, false);
+        if (inner.node.nodeType === 3) return inner;
+      }
+    }
+  }
+
+  return { node: container, offset };   // 没有文本节点则保持原样
+}
+
+/**
+ * 判断两个 Range 是否表示同一段正文位置。
+ *
+ * 先试严格比较；失败则把边界规范化到文本节点后再比，
+ * 以消除「元素 offset」与「文本 offset」的表示差异。
+ * 不做文本内容比较 —— 重复文本不能仅凭内容相同判定等价。
  */
 export function rangesAreEquivalent(a: Range, b: Range): boolean {
-  if (a.startContainer.ownerDocument !== b.startContainer.ownerDocument) return false;
+  const doc = a.startContainer.ownerDocument;
+  if (!doc || doc !== b.startContainer.ownerDocument) return false;
+
+  // 1) 严格相等（多数情况直接通过）
   try {
-    return (
+    if (
       a.compareBoundaryPoints(Range.START_TO_START, b) === 0 &&
       a.compareBoundaryPoints(Range.END_TO_END, b) === 0
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+
+  // 2) 规范化边界后再比
+  try {
+    const as = normalizeBoundary(a.startContainer, a.startOffset, true);
+    const ae = normalizeBoundary(a.endContainer, a.endOffset, false);
+    const bs = normalizeBoundary(b.startContainer, b.startOffset, true);
+    const be = normalizeBoundary(b.endContainer, b.endOffset, false);
+
+    const ra = doc.createRange();
+    ra.setStart(as.node, as.offset);
+    ra.setEnd(ae.node, ae.offset);
+
+    const rb = doc.createRange();
+    rb.setStart(bs.node, bs.offset);
+    rb.setEnd(be.node, be.offset);
+
+    return (
+      ra.compareBoundaryPoints(Range.START_TO_START, rb) === 0 &&
+      ra.compareBoundaryPoints(Range.END_TO_END, rb) === 0
     );
   } catch {
     return false;

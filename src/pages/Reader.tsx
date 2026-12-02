@@ -1314,6 +1314,15 @@ export default function Reader() {
 
       const verifyRange = rendition.getRange(cfiRange);
       if (!verifyRange || !rangesAreEquivalent(verifyRange, paraRange)) {
+        // 校验失败：界面给简洁提示，控制台留边界差异便于排查
+        console.warn('[Reader] 整段 CFI 校验失败', {
+          paraStart: [paraRange.startContainer.nodeName, paraRange.startOffset],
+          paraEnd: [paraRange.endContainer.nodeName, paraRange.endOffset],
+          verifyStart: verifyRange ? [verifyRange.startContainer.nodeName, verifyRange.startOffset] : null,
+          verifyEnd: verifyRange ? [verifyRange.endContainer.nodeName, verifyRange.endOffset] : null,
+          paraText: paraRange.toString().slice(0, 60),
+          verifyText: verifyRange?.toString().slice(0, 60),
+        });
         showToast('定位信息校验失败');
         return;
       }

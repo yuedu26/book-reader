@@ -317,4 +317,44 @@ describe('rangesAreEquivalent', () => {
     const p1 = doc.getElementById('p1')!;
     expect(rangesAreEquivalent(textRange(p1, 2, 6), textRange(p1, 2, 7))).toBe(false);
   });
+
+  it('元素 offset 0 与文本 offset 0 视为同一位置（CFI 往返关键）', () => {
+    mkHtml('<p id="p1">文字内容</p>');
+    const p1 = doc.getElementById('p1')!;
+
+    // computeParagraphRange 产出的是元素边界
+    const byElement = doc.createRange();
+    byElement.setStart(p1, 0);
+    byElement.setEnd(p1, p1.childNodes.length);
+
+    // CFI 反解回来的通常是文本边界
+    const byText = doc.createRange();
+    byText.setStart(p1.firstChild!, 0);
+    byText.setEnd(p1.firstChild!, 4);
+
+    expect(rangesAreEquivalent(byElement, byText)).toBe(true);
+  });
+
+  it('跨多段时元素边界与文本边界仍等价', () => {
+    mkHtml('<p id="p1">aaaaa</p><p id="p2">bbbbb</p>');
+    const p1 = doc.getElementById('p1')!;
+    const p2 = doc.getElementById('p2')!;
+
+    const byElement = doc.createRange();
+    byElement.setStart(p1, 0);
+    byElement.setEnd(p2, p2.childNodes.length);
+
+    const byText = doc.createRange();
+    byText.setStart(p1.firstChild!, 0);
+    byText.setEnd(p2.firstChild!, 5);
+
+    expect(rangesAreEquivalent(byElement, byText)).toBe(true);
+  });
+
+  it('文本内容相同但位置不同 → false（重复文本不误判）', () => {
+    mkHtml('<p id="p1">同一样</p><p id="p2">同一样</p>');
+    const p1 = doc.getElementById('p1')!;
+    const p2 = doc.getElementById('p2')!;
+    expect(rangesAreEquivalent(textRange(p1, 0, 3), textRange(p2, 0, 3))).toBe(false);
+  });
 });
