@@ -5,7 +5,7 @@ import ePub from 'epubjs';
 import { useAppStore, themeMap } from '../stores';
 import { getEpubFile } from '../services/db';
 import { generateId, copyTextToClipboard } from '../utils';
-import { computeParagraphRange, rangesAreEquivalent } from '../utils/paragraph';
+import { computeParagraphRange, rangesAreEquivalent, normalizeBoundary } from '../utils/paragraph';
 import {
   ChevronLeftIcon, ChevronRightIcon, CloseIcon, MoreIcon,
   ListIcon, SettingsIcon, BookmarkIcon, BookmarkFilledIcon,
@@ -1299,11 +1299,39 @@ export default function Reader() {
       const paraRange = result.range;
       const text = result.text;
 
+      // ===== 2.5) 生成 CFI 前先把边界规范化到文本节点 =====
+      //
+      // computeParagraphRange 产出的是「元素边界」：setStart(firstBlock, 0) /
+      // setEnd(lastBlock, lastBlock.childNodes.length)。
+      // 而 epub.js 的 EpubCFI.pathTo() 不识别「元素末尾」语义：
+      // 它把 childNodes.length 直接当成【字符偏移】写进 CFI，
+      // 于是 <p>Second paragraph</p>（1 个 text 子节点）会生成 "/1:1"，
+      // 反解只覆盖到第 1 个字符 → 校验必然失败。
+      // 实测对比：
+      //   元素边界 → epubcfi(.../4[p2],/1:0,/1:1)   反解 "S"
+      //   文本边界 → epubcfi(.../4[p2],/1:0,/1:16)  反解 "Second paragraph"
+      // 因此这里统一转换为文本边界，CFI 生成、往返校验、业务目标都使用它。
+      const cfiSourceRange = doc.createRange();
+      try {
+        const ns = normalizeBoundary(paraRange.startContainer, paraRange.startOffset, true);
+        const ne = normalizeBoundary(paraRange.endContainer, paraRange.endOffset, false);
+        // 规范化后若起点晚于终点，说明该结构的文本节点异常，退回原范围
+        cfiSourceRange.setStart(ns.node, ns.offset);
+        cfiSourceRange.setEnd(ne.node, ne.offset);
+        if (cfiSourceRange.collapsed) {
+          cfiSourceRange.setStart(paraRange.startContainer, paraRange.startOffset);
+          cfiSourceRange.setEnd(paraRange.endContainer, paraRange.endOffset);
+        }
+      } catch {
+        cfiSourceRange.setStart(paraRange.startContainer, paraRange.startOffset);
+        cfiSourceRange.setEnd(paraRange.endContainer, paraRange.endOffset);
+      }
+
       // ===== 3) 生成 CFI 并做往返校验（失败则不提交任何状态）=====
       let cfiRange = '';
       for (const c of (rendition.getContents?.() || [])) {
         if (c?.document === doc && typeof c.cfiFromRange === 'function') {
-          cfiRange = c.cfiFromRange(paraRange);
+          cfiRange = c.cfiFromRange(cfiSourceRange);
           break;
         }
       }
@@ -1313,11 +1341,13 @@ export default function Reader() {
       }
 
       const verifyRange = rendition.getRange(cfiRange);
-      if (!verifyRange || !rangesAreEquivalent(verifyRange, paraRange)) {
+      if (!verifyRange || !rangesAreEquivalent(verifyRange, cfiSourceRange)) {
         // 校验失败：界面给简洁提示，控制台留边界差异便于排查
         console.warn('[Reader] 整段 CFI 校验失败', {
           paraStart: [paraRange.startContainer.nodeName, paraRange.startOffset],
           paraEnd: [paraRange.endContainer.nodeName, paraRange.endOffset],
+          cfiStart: [cfiSourceRange.startContainer.nodeName, cfiSourceRange.startOffset],
+          cfiEnd: [cfiSourceRange.endContainer.nodeName, cfiSourceRange.endOffset],
           verifyStart: verifyRange ? [verifyRange.startContainer.nodeName, verifyRange.startOffset] : null,
           verifyEnd: verifyRange ? [verifyRange.endContainer.nodeName, verifyRange.endOffset] : null,
           paraText: paraRange.toString().slice(0, 60),
@@ -1332,7 +1362,8 @@ export default function Reader() {
         const liveSel = win.getSelection?.();
         if (liveSel) {
           liveSel.removeAllRanges();
-          liveSel.addRange(paraRange);
+          // 用与 CFI 一致的范围，保证蓝色高亮与最终标注范围相同
+          liveSel.addRange(cfiSourceRange);
         }
       } catch (e) {
         console.warn('[Reader] 整段：原生选区同步失败（业务不受影响）', e);
@@ -1345,8 +1376,10 @@ export default function Reader() {
       }
 
       // ===== 6) 一次性提交业务状态（文本 + CFI 均已校验通过）=====
+      // 保存与 CFI 一致的范围（cfiSourceRange），避免后续划线/想法再用
+      // 元素边界重新推导出另一种表示。
       savedSelectionRef.current = {
-        range: paraRange.cloneRange(),
+        range: cfiSourceRange.cloneRange(),
         doc,
         text,
         cfiRange,
@@ -1360,7 +1393,7 @@ export default function Reader() {
       try {
         const viewerEl = viewerRef.current;
         if (viewerEl) {
-          const rect = paraRange.getBoundingClientRect();
+          const rect = cfiSourceRange.getBoundingClientRect();
           const viewerRect = viewerEl.getBoundingClientRect();
           if (rect && (rect.width > 0 || rect.height > 0)) {
             popupY = rect.bottom - viewerRect.top + 8;
